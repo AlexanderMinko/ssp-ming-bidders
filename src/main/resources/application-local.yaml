@@ -1,0 +1,27 @@
+# Laptop-only values. Activate with SPRING_PROFILES_ACTIVE=local (IntelliJ: Active profiles = local).
+# Hosts/ports live here; the cluster values come from the Helm chart's ConfigMap + ESO Secret.
+server:
+  port: 8081 # the exchange's local profile calls bidders here
+
+spring:
+  mongodb:
+    uri: ${MONGO_URI:mongodb://localhost:27017/ssp-bidders} # this repo's docker-compose Mongo, no auth
+
+# Logs PUSHED over OTLP to the local SigNoz (exchange repo's docker-compose: observability/signoz, ingester
+# on :4318). Only here: on EKS the SigNoz agent tails stdout, so the cluster sets no log endpoint and Boot
+# creates no log exporter. The OTel Logback appender is wired in logback-spring.xml (local profile).
+# Traces (TRACING_ENABLED=true) and the unused metrics push go to the same local SigNoz.
+management:
+  otlp:
+    metrics:
+      export:
+        url: http://localhost:4318/v1/metrics
+  opentelemetry:
+    logging:
+      export:
+        otlp:
+          endpoint: http://localhost:4318/v1/logs
+    tracing:
+      export:
+        otlp:
+          endpoint: http://localhost:4318/v1/traces

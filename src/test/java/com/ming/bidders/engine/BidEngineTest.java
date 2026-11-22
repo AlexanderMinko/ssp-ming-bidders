@@ -14,16 +14,28 @@ import java.util.Random;
 import java.util.random.RandomGenerator;
 import java.util.stream.IntStream;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
+import org.slf4j.LoggerFactory;
 
 import com.ming.bidders.catalog.BidderCatalog;
+import com.ming.bidders.engine.Selection.Skip;
+import com.ming.bidders.engine.Selection.SkipReason;
 import com.ming.bidders.metrics.BidderMetrics;
 import com.ming.bidders.model.entity.Bidder;
+import com.ming.bidders.model.openrtb.Banner;
 import com.ming.bidders.model.openrtb.BidRequest;
 import com.ming.bidders.model.openrtb.Imp;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 class BidEngineTest {
 
@@ -33,6 +45,26 @@ class BidEngineTest {
     private final CreativeSelector selector = mock(CreativeSelector.class);
     private final List<Long> slept = new ArrayList<>();
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final Logger bidEvents = (Logger) LoggerFactory.getLogger("BID_EVENTS");
+    private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
+
+    @BeforeEach
+    void captureBidEvents() {
+        logged.start();
+        bidEvents.addAppender(logged);
+    }
+
+    @AfterEach
+    void releaseBidEvents() {
+        bidEvents.detachAppender(logged);
+        bidEvents.setLevel(null);
+    }
+
+    /** The one BID_EVENTS line this test produced, parsed. */
+    private JsonNode loggedEvent() {
+        assertThat(logged.list).hasSize(1);
+        return JsonMapper.shared().readTree(logged.list.get(0).getFormattedMessage());
+    }
 
     private BidEngine engine(RandomGenerator random) {
         return engine(random, selector);
@@ -50,7 +82,7 @@ class BidEngineTest {
 
     private void everyImpMatches() {
         when(selector.select(any(Imp.class), anyList())).thenAnswer(invocation ->
-                Optional.of(new Pick(invocation.getArgument(0), TestData.bannerCreative("cr-1", 1.0))));
+                new Pick(invocation.getArgument(0), TestData.bannerCreative("cr-1", 1.0)));
     }
 
     @Test
@@ -96,7 +128,8 @@ class BidEngineTest {
     @Test
     void noMatchingCreativeReturnsNoMatch() {
         given(TestData.bidder(0, 0, 1.0));
-        when(selector.select(any(Imp.class), anyList())).thenReturn(Optional.empty());
+        when(selector.select(any(Imp.class), anyList())).thenAnswer(invocation ->
+                new Skip(invocation.<Imp>getArgument(0).id(), SkipReason.NO_SIZE));
 
         assertThat(engine(ZERO).bid("alpha", TestData.request(TestData.bannerImp("1"))))
                 .isEqualTo(new BidOutcome.NoBid(NoBidReason.NO_MATCH));
@@ -137,6 +170,85 @@ class BidEngineTest {
                 .isEqualTo(new BidOutcome.NoBid(NoBidReason.NO_MATCH));
         assertThat(engine(ZERO).bid("alpha", new BidRequest("req-1", null, 300)))
                 .isEqualTo(new BidOutcome.NoBid(NoBidReason.NO_MATCH));
+    }
+
+    // --- BID_EVENTS log -----------------------------------------------------------------------------------------
+
+    @Test
+    void bidLogsWhatCameInWhatWasSentAndWhatWasSkipped() {
+        given(TestData.bidder(0, 0, 1.0));   // one 300x250 banner at 1.00 CPM
+        var engine = engine(ZERO, new CreativeSelector(ZERO));
+        var tooSmall = new Imp("2", new Banner(320, 50), null, null, "USD");
+        var tooCheap = new Imp("3", new Banner(300, 250), null, 5.0, "USD");
+
+        engine.bid("alpha", TestData.request(TestData.bannerImp("1"), tooSmall, tooCheap));
+
+        var event = loggedEvent();
+        assertThat(event.get("requestId").asString()).isEqualTo("req-1");
+        assertThat(event.get("bidder").asString()).isEqualTo("alpha");
+        assertThat(event.get("tmax").asInt()).isEqualTo(300);
+        assertThat(event.get("latencyMs").asLong()).isZero();
+        assertThat(event.get("imps").get(0).get("banner").asString()).isEqualTo("300x250");
+        assertThat(event.get("imps").get(2).get("floor").asDouble()).isEqualTo(5.0);
+        assertThat(event.get("outcome").asString()).isEqualTo("BID");
+        assertThat(event.has("reason")).isFalse();
+        assertThat(event.get("bids")).hasSize(1);
+        assertThat(event.get("bids").get(0).get("impid").asString()).isEqualTo("1");
+        assertThat(event.get("bids").get(0).get("crid").asString()).isEqualTo("cr-1");
+        assertThat(event.get("bids").get(0).get("price").asDouble()).isEqualTo(1.0);
+        assertThat(event.get("skipped").toString())
+                .isEqualTo("[{\"impid\":\"2\",\"reason\":\"NO_SIZE\"},{\"impid\":\"3\",\"reason\":\"BELOW_FLOOR\"}]");
+    }
+
+    @Test
+    void noMatchLogsEverySkippedImp() {
+        given(TestData.bidder(0, 0, 1.0));
+        var engine = engine(ZERO, new CreativeSelector(ZERO));
+        var nativeOnly = new Imp("1", null, null, null, "USD");
+
+        engine.bid("alpha", TestData.request(nativeOnly));
+
+        var event = loggedEvent();
+        assertThat(event.get("outcome").asString()).isEqualTo("NO_BID");
+        assertThat(event.get("reason").asString()).isEqualTo("NO_MATCH");
+        assertThat(event.get("bids")).isEmpty();
+        assertThat(event.get("skipped").toString()).isEqualTo("[{\"impid\":\"1\",\"reason\":\"NO_FORMAT\"}]");
+    }
+
+    @Test
+    void bidRateNoBidLogsTheReason() {
+        given(TestData.bidder(0, 0, 0.0));
+
+        engine(ZERO).bid("alpha", TestData.request(TestData.bannerImp("1")));
+
+        var event = loggedEvent();
+        assertThat(event.get("outcome").asString()).isEqualTo("NO_BID");
+        assertThat(event.get("reason").asString()).isEqualTo("BID_RATE");
+        assertThat(event.get("skipped")).isEmpty();
+    }
+
+    @Test
+    void unknownBidderLogsWithoutLatency() {
+        when(catalog.bidder("nope")).thenReturn(Optional.empty());
+
+        engine(ZERO).bid("nope", TestData.request(TestData.bannerImp("1")));
+
+        var event = loggedEvent();
+        assertThat(event.get("bidder").asString()).isEqualTo("nope");
+        assertThat(event.get("outcome").asString()).isEqualTo("UNKNOWN");
+        assertThat(event.get("reason").asString()).isEqualTo("UNKNOWN_BIDDER");
+        assertThat(event.has("latencyMs")).isFalse();
+    }
+
+    @Test
+    void bidEventsOffLogsNothing() {
+        bidEvents.setLevel(Level.OFF);
+        given(TestData.bidder(0, 0, 1.0));
+        everyImpMatches();
+
+        engine(ZERO).bid("alpha", TestData.request(TestData.bannerImp("1")));
+
+        assertThat(logged.list).isEmpty();
     }
 
     // --- simulateLatency ---------------------------------------------------------------------------------------

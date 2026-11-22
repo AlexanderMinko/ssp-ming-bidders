@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: rebalance-wins
+      author: AlexanderMinko
+      comment: >-
+        Spread auction wins across the three bidders (15/11/2026). alpha won ~99.8%: gamma's 600 ms latency missed
+        every 250-350 ms deadline and beta was outbid on every shared format. gamma now makes the deadline about half
+        the time (TIMEOUT still occurs); beta outbids alpha on 300x250 and video. alpha keeps 320x50 and is the fallback.
+      changes:
+        - runCommand:
+            command: |
+              { "update": "bidders",
+                "updates": [ { "q": { "_id": "bidder-gamma" }, "u": { "$set": { "latencyMs": 250, "jitterMs": 60 } } } ] }
+        - runCommand:
+            command: |
+              { "update": "creatives",
+                "updates": [
+                  { "q": { "_id": "cr-beta-300x250" }, "u": { "$set": { "priceCpm": 1.80 } } },
+                  { "q": { "_id": "cr-beta-video-320x480" }, "u": { "$set": { "priceCpm": 7.00 } } }
+                ] }

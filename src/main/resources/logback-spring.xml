@@ -1,0 +1,72 @@
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <!-- Cluster: every stdout line is one JSON object, so the SigNoz log agent can parse all of them.
+         Two shapes: Spring's own lines (CONSOLE, logstash format: @timestamp, level, logger_name, message,
+         stack_trace, MDC such as traceId once tracing is on) and the bare bid events (BID_JSON).
+         A stack trace stays inside one JSON line, so no multiline parsing is needed on the agent.
+         Laptop: text on stdout, and every record also PUSHED over OTLP to the local SigNoz. -->
+
+    <!-- Levels come from application.yaml (bidders.logging.*), so env vars BID_EVENTS_LOG_LEVEL and
+         BID_REQUESTS_LOG_LEVEL work. logging.level.* cannot do it: env var names lower-case the logger name. -->
+    <springProperty scope="context" name="bidEventsLevel" source="bidders.logging.bid-events" defaultValue="INFO"/>
+    <springProperty scope="context" name="bidRequestsLevel" source="bidders.logging.bid-requests" defaultValue="INFO"/>
+
+    <!-- BID_EVENTS: one bare JSON line per bid request (same shape as the exchange's AUCTION_EVENTS). Unchanged. -->
+    <appender name="BID_JSON" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- BID_REQUESTS: the raw request body at DEBUG. Goes through CONSOLE (and locally OTEL), so on the cluster
+         the body lands as an escaped string in the JSON `message` field. -->
+    <logger name="BID_REQUESTS" level="${bidRequestsLevel}"/>
+
+    <!-- Laptop (SPRING_PROFILES_ACTIVE=local). -->
+    <springProfile name="local">
+        <!-- Readable text for Spring's lines. -->
+        <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+
+        <!-- OTLP push to the local SigNoz (endpoint in application-local.yaml). The appender buffers records until
+             BiddersConfig#otlpLogAppenderInstaller hands it the OpenTelemetry SDK. -->
+        <appender name="OTEL" class="io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender">
+            <captureMdcAttributes>*</captureMdcAttributes>
+        </appender>
+
+        <logger name="BID_EVENTS" level="${bidEventsLevel}" additivity="false">
+            <appender-ref ref="BID_JSON"/>
+            <appender-ref ref="OTEL"/>
+        </logger>
+
+        <!-- The OTel SDK's own warnings (e.g. "failed to export" while SigNoz is down) go to the console only.
+             Sent through OTEL they would feed the exporter that is failing. -->
+        <logger name="io.opentelemetry" level="INFO" additivity="false">
+            <appender-ref ref="CONSOLE"/>
+        </logger>
+
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="OTEL"/>
+        </root>
+    </springProfile>
+
+    <!-- Cluster and tests: Spring's lines as logstash JSON. A custom logback-spring.xml replaces Boot's
+         own setup, so logging.structured.format.console does nothing here; the encoder is set directly. -->
+    <springProfile name="!local">
+        <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder class="org.springframework.boot.logging.logback.StructuredLogEncoder">
+                <format>logstash</format>
+                <charset>UTF-8</charset>
+            </encoder>
+        </appender>
+
+        <logger name="BID_EVENTS" level="${bidEventsLevel}" additivity="false">
+            <appender-ref ref="BID_JSON"/>
+        </logger>
+
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
+</configuration>

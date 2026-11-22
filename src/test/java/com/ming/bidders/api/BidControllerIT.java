@@ -13,6 +13,7 @@ import java.util.random.RandomGenerator;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
@@ -24,6 +25,10 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.ming.bidders.MongoContainerConfig;
 import com.ming.bidders.engine.Sleeper;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micrometer.core.instrument.MeterRegistry;
 
 @SpringBootTest
@@ -93,5 +98,53 @@ class BidControllerIT {
         var counter = registry.find("bidders.requests").tags("bidder", "alpha", "outcome", "BID").counter();
         assertThat(counter).isNotNull();
         assertThat(counter.count()).isGreaterThanOrEqualTo(1.0);
+    }
+
+    @Test
+    void rawRequestBodyIsNotLoggedByDefault() throws Exception {
+        assertThat(LoggerFactory.getLogger("BID_REQUESTS").isDebugEnabled()).isFalse();
+    }
+
+    @Test
+    void rawRequestBodyIsLoggedWhenBidRequestsIsDebug() throws Exception {
+        // Set the level here: Logback is configured once per JVM, so a per-test property would not reach it.
+        var bidRequests = (Logger) LoggerFactory.getLogger("BID_REQUESTS");
+        var previousLevel = bidRequests.getLevel();
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        bidRequests.addAppender(logged);
+        bidRequests.setLevel(Level.DEBUG);
+        try {
+            mvc.perform(post("/bid/alpha").contentType(MediaType.APPLICATION_JSON).content(fixture()))
+                    .andExpect(status().isOk());
+        } finally {
+            bidRequests.setLevel(previousLevel);
+            bidRequests.detachAppender(logged);
+        }
+
+        assertThat(logged.list).hasSize(1);
+        assertThat(logged.list.get(0).getFormattedMessage())
+                .startsWith("POST /bid/alpha")
+                .contains("\"id\": \"req-0001\"")
+                .contains("\"displaymanager\": \"MingSdk\"");   // a field the engine never parses
+    }
+
+    @Test
+    void bidEventIsLoggedForEveryRequest() throws Exception {
+        var bidEvents = (Logger) LoggerFactory.getLogger("BID_EVENTS");
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        bidEvents.addAppender(logged);
+        try {
+            mvc.perform(post("/bid/alpha").contentType(MediaType.APPLICATION_JSON).content(fixture()))
+                    .andExpect(status().isOk());
+        } finally {
+            bidEvents.detachAppender(logged);
+        }
+
+        assertThat(logged.list).hasSize(1);
+        assertThat(logged.list.get(0).getFormattedMessage())
+                .startsWith("{\"requestId\":\"req-0001\",\"bidder\":\"alpha\"")
+                .contains("\"outcome\":\"BID\"");
     }
 }

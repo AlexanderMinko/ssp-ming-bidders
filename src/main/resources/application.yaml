@@ -13,29 +13,40 @@ bidders:
     enabled: ${MIGRATION_ENABLED:true}
   catalog:
     refresh-ms: ${BIDDERS_CATALOG_REFRESH_MS:30000}
+  # Read by logback-spring.xml. BID_EVENTS: one JSON line per request (INFO = on, OFF = off).
+  # BID_REQUESTS: the raw request body (DEBUG = on).
+  logging:
+    bid-events: ${BID_EVENTS_LOG_LEVEL:INFO}
+    bid-requests: ${BID_REQUESTS_LOG_LEVEL:INFO}
 
 management:
   endpoints:
     web:
       exposure:
-        include: ${MANAGEMENT_ENDPOINTS_EXPOSURE:health,info,metrics}
+        include: ${MANAGEMENT_ENDPOINTS_EXPOSURE:health,info,metrics,prometheus}
   endpoint:
     health:
       probes:
         enabled: true
+  # OTLP_ENDPOINT has no default (a location): the chart sets the SigNoz collector, application-local.yaml
+  # sets localhost. One base URL for both signals; metrics push stays off (metrics are pulled).
   otlp:
     metrics:
       export:
         enabled: ${OTLP_METRICS_ENABLED:false}
-        url: ${OTLP_ENDPOINT:http://localhost:4318}/v1/metrics
+        url: ${OTLP_ENDPOINT}/v1/metrics
   # Boot 4 names (management.tracing.enabled / management.otlp.tracing.endpoint are deprecated).
   opentelemetry:
     tracing:
       export:
         otlp:
-          endpoint: ${OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+          endpoint: ${OTLP_ENDPOINT}/v1/traces
   tracing:
     export:
-      enabled: ${TRACING_ENABLED:false}
+      # Must stay true: Boot creates the W3C propagator only under this global switch. With it false, no
+      # traceparent is read or sent and every service mints its own trace id (found 21/11/2026).
+      enabled: true
+      otlp:
+        enabled: ${TRACING_ENABLED:true} # only whether spans are SENT to SigNoz
     sampling:
       probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
