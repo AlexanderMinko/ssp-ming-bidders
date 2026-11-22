@@ -71,6 +71,12 @@ If the exchange contract changes, update this table — the two repos drift sile
   startup; applied changesets are never edited. Seed data is synthetic only.
 - **Jackson**, not the exchange's dsl-json model (not the latency-critical hop). **No RestClient** — removed.
 - **Image:** own ECR repo `eks-dev/bidders`; CI pushes to the helm repo with its **own** deploy key.
+  `.github/workflows/release.yml` (22/11/2026) mirrors the exchange's: push to `main` → `eks-dev/bidders:0.0.<run>`
+  → `bidders.image.tag` in `charts/bidders/values.yaml`. Needs repo variable `AWS_ROLE_ARN` and secret
+  `CONFIG_REPO_DEPLOY_KEY`.
+- **The image runs the extracted jar, never the fat jar** (found 16/11/2026): `liquibase-mongodb` reads its version
+  file through a jar URL that Boot's nested-jar loader rejects (`nestedEntryName must not be empty`), so
+  migrations fail under `java -jar <fat jar>`. The `Dockerfile` extracts with `-Djarmode=tools … extract --layers`.
 - **Mongo credentials:** reuse the root user via ESO from `eks-dev/exchange/mongodb` (simulator shortcut — prod
   would give each service its own user).
 - GitHub: `AlexanderMinko/ssp-ming-bidders`.

@@ -1,0 +1,92 @@
+# .github/workflows/release.yml
+# Build the bidders image, push it to ECR, then record the new tag in the helm repo so Argo CD deploys it.
+# Same shape as ssp-ming-exchange/.github/workflows/release.yml. Auth is OIDC: no AWS keys in GitHub.
+#
+#   git push origin main  →  build+push eks-dev/bidders:0.0.<run_number>  →  bump bidders.image.tag in
+#   ssp-ming-exchange-helm (charts/bidders/values.yaml)  →  Argo CD app `bidders` syncs → deploys.
+#
+# Needs, before the first run:
+#   - ECR repo eks-dev/bidders (IMMUTABLE), and the GitHub OIDC role trusting repo:AlexanderMinko/ssp-ming-bidders
+#     with ecr push on that repo (ssp-ming-exchange-terraform/infra/07-ecr.tf, 08-github-oidc.tf).
+#   - Repo VARIABLE AWS_ROLE_ARN = terraform output github_actions_role_arn.
+#   - Repo SECRET CONFIG_REPO_DEPLOY_KEY = private half of this repo's OWN deploy key; the public half is a
+#     write-enabled Deploy Key on AlexanderMinko/ssp-ming-exchange-helm (one key per app repo, not the exchange's).
+
+name: release
+
+on:
+  push:
+    branches:
+      - main # every push to main releases. The IAM trust must allow refs/heads/main.
+  # "Run workflow" button / `gh workflow run`. The chosen ref becomes the OIDC sub, so only main / v* pass.
+  workflow_dispatch:
+
+# Never run two releases for the same ref at once.
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+# id-token:write lets the job mint the GitHub OIDC JWT; contents:read is for checkout. Nothing else.
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-central-1
+  ECR_REPOSITORY: eks-dev/bidders # own repo: eks-dev/exchange is IMMUTABLE and holds the exchange's 0.0.<run> tags
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Exchanges the OIDC token for ~1 h AWS credentials (AssumeRoleWithWebIdentity).
+      # AWS_ROLE_ARN is a repo VARIABLE: Settings → Secrets and variables → Actions → Variables.
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # 0.0.<run_number>: this workflow's own counter, so the bidders tags count separately from the exchange's.
+      - name: Build and push image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          VERSION: 0.0.${{ github.run_number }}
+        run: |
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:$VERSION"
+          echo "Building $IMAGE"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "::notice title=Pushed::$IMAGE"
+
+  # After the image is in ECR, write its tag into the config repo; Argo CD picks up the commit.
+  bump-config:
+    needs: build-push
+    runs-on: ubuntu-latest
+    steps:
+      # GITHUB_TOKEN can't reach another repo, so check out the helm repo with this repo's deploy key.
+      # The key stays configured for the git push below (persist-credentials defaults to true).
+      - name: Checkout config repo
+        uses: actions/checkout@v4
+        with:
+          repository: AlexanderMinko/ssp-ming-exchange-helm
+          ssh-key: ${{ secrets.CONFIG_REPO_DEPLOY_KEY }}
+
+      # The exchange's workflow pushes to the same repo. If it lands first, rebase onto it and retry once.
+      - name: Bump bidders image tag and commit
+        env:
+          VERSION: 0.0.${{ github.run_number }} # same value the build job used
+        run: |
+          yq -i ".bidders.image.tag = \"${VERSION}\"" charts/bidders/values.yaml
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add charts/bidders/values.yaml
+          git commit -m "deploy: bidders ${VERSION}" || { echo "nothing to commit"; exit 0; }
+          git push || { git pull --rebase && git push; }
