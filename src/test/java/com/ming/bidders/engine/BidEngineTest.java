@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 
 import com.ming.bidders.catalog.BidderCatalog;
 import com.ming.bidders.engine.Selection.Skip;
+import com.ming.bidders.logging.LogField;
 import com.ming.bidders.engine.Selection.SkipReason;
 import com.ming.bidders.metrics.BidderMetrics;
 import com.ming.bidders.model.entity.Bidder;
@@ -34,8 +35,6 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 class BidEngineTest {
 
@@ -45,7 +44,7 @@ class BidEngineTest {
     private final CreativeSelector selector = mock(CreativeSelector.class);
     private final List<Long> slept = new ArrayList<>();
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
-    private final Logger bidEvents = (Logger) LoggerFactory.getLogger("BID_EVENTS");
+    private final Logger bidEvents = (Logger) LoggerFactory.getLogger(BidEngine.class);
     private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
 
     @BeforeEach
@@ -60,10 +59,15 @@ class BidEngineTest {
         bidEvents.setLevel(null);
     }
 
-    /** The one BID_EVENTS line this test produced, parsed. */
-    private JsonNode loggedEvent() {
+    /** The BidEvent in the one kv("bid", ...) argument of the one BID_EVENTS line this test produced. */
+    private BidEvent loggedEvent() {
         assertThat(logged.list).hasSize(1);
-        return JsonMapper.shared().readTree(logged.list.get(0).getFormattedMessage());
+        var line = logged.list.get(0);
+        assertThat(line.getFormattedMessage()).isEqualTo("bid");
+        assertThat(line.getArgumentArray()).hasSize(1);
+        var field = (LogField) line.getArgumentArray()[0];
+        assertThat(field.key()).isEqualTo("bid");
+        return (BidEvent) field.resolvedValue();
     }
 
     private BidEngine engine(RandomGenerator random) {
@@ -184,20 +188,20 @@ class BidEngineTest {
         engine.bid("alpha", TestData.request(TestData.bannerImp("1"), tooSmall, tooCheap));
 
         var event = loggedEvent();
-        assertThat(event.get("requestId").asString()).isEqualTo("req-1");
-        assertThat(event.get("bidder").asString()).isEqualTo("alpha");
-        assertThat(event.get("tmax").asInt()).isEqualTo(300);
-        assertThat(event.get("latencyMs").asLong()).isZero();
-        assertThat(event.get("imps").get(0).get("banner").asString()).isEqualTo("300x250");
-        assertThat(event.get("imps").get(2).get("floor").asDouble()).isEqualTo(5.0);
-        assertThat(event.get("outcome").asString()).isEqualTo("BID");
-        assertThat(event.has("reason")).isFalse();
-        assertThat(event.get("bids")).hasSize(1);
-        assertThat(event.get("bids").get(0).get("impid").asString()).isEqualTo("1");
-        assertThat(event.get("bids").get(0).get("crid").asString()).isEqualTo("cr-1");
-        assertThat(event.get("bids").get(0).get("price").asDouble()).isEqualTo(1.0);
-        assertThat(event.get("skipped").toString())
-                .isEqualTo("[{\"impid\":\"2\",\"reason\":\"NO_SIZE\"},{\"impid\":\"3\",\"reason\":\"BELOW_FLOOR\"}]");
+        assertThat(event.requestId()).isEqualTo("req-1");
+        assertThat(event.bidder()).isEqualTo("alpha");
+        assertThat(event.tmax()).isEqualTo(300);
+        assertThat(event.latencyMs()).isZero();
+        assertThat(event.imps().get(0).banner()).isEqualTo("300x250");
+        assertThat(event.imps().get(2).floor()).isEqualTo(5.0);
+        assertThat(event.outcome()).isEqualTo("BID");
+        assertThat(event.reason()).isNull();
+        assertThat(event.bids()).hasSize(1);
+        assertThat(event.bids().get(0).impid()).isEqualTo("1");
+        assertThat(event.bids().get(0).crid()).isEqualTo("cr-1");
+        assertThat(event.bids().get(0).price()).isEqualTo(1.0);
+        assertThat(event.skipped())
+                .containsExactly(new Skip("2", SkipReason.NO_SIZE), new Skip("3", SkipReason.BELOW_FLOOR));
     }
 
     @Test
@@ -209,10 +213,10 @@ class BidEngineTest {
         engine.bid("alpha", TestData.request(nativeOnly));
 
         var event = loggedEvent();
-        assertThat(event.get("outcome").asString()).isEqualTo("NO_BID");
-        assertThat(event.get("reason").asString()).isEqualTo("NO_MATCH");
-        assertThat(event.get("bids")).isEmpty();
-        assertThat(event.get("skipped").toString()).isEqualTo("[{\"impid\":\"1\",\"reason\":\"NO_FORMAT\"}]");
+        assertThat(event.outcome()).isEqualTo("NO_BID");
+        assertThat(event.reason()).isEqualTo("NO_MATCH");
+        assertThat(event.bids()).isEmpty();
+        assertThat(event.skipped()).containsExactly(new Skip("1", SkipReason.NO_FORMAT));
     }
 
     @Test
@@ -222,9 +226,9 @@ class BidEngineTest {
         engine(ZERO).bid("alpha", TestData.request(TestData.bannerImp("1")));
 
         var event = loggedEvent();
-        assertThat(event.get("outcome").asString()).isEqualTo("NO_BID");
-        assertThat(event.get("reason").asString()).isEqualTo("BID_RATE");
-        assertThat(event.get("skipped")).isEmpty();
+        assertThat(event.outcome()).isEqualTo("NO_BID");
+        assertThat(event.reason()).isEqualTo("BID_RATE");
+        assertThat(event.skipped()).isEmpty();
     }
 
     @Test
@@ -234,10 +238,10 @@ class BidEngineTest {
         engine(ZERO).bid("nope", TestData.request(TestData.bannerImp("1")));
 
         var event = loggedEvent();
-        assertThat(event.get("bidder").asString()).isEqualTo("nope");
-        assertThat(event.get("outcome").asString()).isEqualTo("UNKNOWN");
-        assertThat(event.get("reason").asString()).isEqualTo("UNKNOWN_BIDDER");
-        assertThat(event.has("latencyMs")).isFalse();
+        assertThat(event.bidder()).isEqualTo("nope");
+        assertThat(event.outcome()).isEqualTo("UNKNOWN");
+        assertThat(event.reason()).isEqualTo("UNKNOWN_BIDDER");
+        assertThat(event.latencyMs()).isNull();
     }
 
     @Test

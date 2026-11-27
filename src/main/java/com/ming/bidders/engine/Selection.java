@@ -1,11 +1,14 @@
 package com.ming.bidders.engine;
 
+import com.dslplatform.json.CompiledJson;
+
 /**
  * What {@link CreativeSelector} decided for one imp: a {@link Pick}, or a {@link Skip} naming the first filter
  * that left no creative. The skip reason is what the BID_EVENTS log shows for an imp that got no bid.
  */
 public sealed interface Selection permits Pick, Selection.Skip {
 
+    @CompiledJson
     record Skip(String impid, SkipReason reason) implements Selection { }
 
     /** In filter order: the first one that empties the candidate list wins. */

@@ -5,6 +5,7 @@ import java.util.Objects;
 
 import org.apache.commons.collections4.CollectionUtils;
 
+import com.dslplatform.json.CompiledJson;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.ming.bidders.engine.Selection.Skip;
@@ -15,8 +16,11 @@ import com.ming.bidders.model.openrtb.Imp;
 /**
  * One BID_EVENTS log line per bid request: what came in ({@code imps}), what the bidder did ({@code outcome},
  * {@code reason}), what it sent ({@code bids}) and which imps got no bid and why ({@code skipped}).
- * {@code outcome} uses the same values as the {@code bidders.requests} metric. Null fields are left out.
+ * {@code outcome} uses the same values as the {@code bidders.requests} metric. Logged as {@code kv("bid", event)} on one
+ * INFO line (BidEngine#finish), serialized by dsl-json: the Jackson annotations do not apply to the log line, so null
+ * fields are written and the order is the record's own.
  */
+@CompiledJson
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @JsonPropertyOrder({"requestId", "bidder", "tmax", "latencyMs", "imps", "outcome", "reason", "bids", "skipped"})
 public record BidEvent(
@@ -33,11 +37,13 @@ public record BidEvent(
     static final String UNKNOWN_BIDDER = "UNKNOWN_BIDDER";
 
     /** The imp as the bidder read it. Sizes print as {@code WxH}; a missing format is left out. */
+    @CompiledJson
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonPropertyOrder({"id", "banner", "video", "maxduration", "mimes", "floor"})
     public record ImpEvent(String id, String banner, String video, Integer maxduration, List<String> mimes,
             Double floor) { }
 
+    @CompiledJson
     public record SentBid(String impid, String crid, double price) { }
 
     static BidEvent of(String bidderKey, BidRequest request, Long latencyMs, BidOutcome outcome, List<Skip> skipped) {

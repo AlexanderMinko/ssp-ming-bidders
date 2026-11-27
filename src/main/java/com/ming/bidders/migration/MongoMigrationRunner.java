@@ -1,5 +1,7 @@
 package com.ming.bidders.migration;
 
+import static com.ming.bidders.logging.LogField.kv;
+
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -39,7 +41,7 @@ public class MongoMigrationRunner implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         var accessor = new ClassLoaderResourceAccessor();
         var url = connectionDetails.getConnectionString().getConnectionString();
-        log.info("Running Mongo migrations: {}", MASTER_CHANGELOG);
+        log.info("Running Mongo migrations", kv("changeLog", MASTER_CHANGELOG));
         try (var database = DatabaseFactory.getInstance().openDatabase(url, null, null, null, accessor);
              var liquibase = new Liquibase(MASTER_CHANGELOG, accessor, database)) {
             liquibase.update(new Contexts(), new LabelExpression());
@@ -48,6 +50,6 @@ public class MongoMigrationRunner implements ApplicationRunner {
         } catch (Exception exception) {
             throw new IllegalStateException("Mongo migration failed to close cleanly", exception);
         }
-        log.info("Mongo migrations complete");
+        log.info("Mongo migrations complete", kv("changeLog", MASTER_CHANGELOG));
     }
 }

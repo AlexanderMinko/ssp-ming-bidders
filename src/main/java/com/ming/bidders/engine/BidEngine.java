@@ -1,12 +1,12 @@
 package com.ming.bidders.engine;
 
+import static com.ming.bidders.logging.LogField.kv;
+
 import java.util.List;
 import java.util.Objects;
 import java.util.random.RandomGenerator;
 
 import org.apache.commons.collections4.CollectionUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import com.ming.bidders.catalog.BidderCatalog;
@@ -16,19 +16,19 @@ import com.ming.bidders.model.entity.Bidder;
 import com.ming.bidders.model.openrtb.BidRequest;
 
 import lombok.RequiredArgsConstructor;
-import tools.jackson.databind.json.JsonMapper;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * The bid flow for one request: resolve the bidder, simulate its latency, roll its bid rate once, select a
  * creative per imp, and map the picks to a response. Every path ends in {@link #finish}, which counts the outcome
- * and writes one JSON line to the BID_EVENTS logger.
+ * and writes one INFO line, message "bid", the event as {@code kv("bid", ...)}. This class's logger is switched by
+ * BID_EVENTS_LOG_LEVEL (logback-spring.xml), OFF in the chart.
  */
 @Component
+@Slf4j
 @RequiredArgsConstructor
 public class BidEngine {
 
-    private static final Logger BID_EVENTS = LoggerFactory.getLogger("BID_EVENTS");
-    private static final JsonMapper JSON = JsonMapper.shared();
 
     private final BidderCatalog catalog;
     private final CreativeSelector selector;
@@ -67,9 +67,10 @@ public class BidEngine {
     private BidOutcome finish(String bidderKey, BidRequest request, Long latencyMs, BidOutcome outcome,
             List<Skip> skipped) {
         metrics.outcome(bidderKey, outcome);
-        if (BID_EVENTS.isInfoEnabled()) {
-            BID_EVENTS.info(JSON.writeValueAsString(BidEvent.of(bidderKey, request, latencyMs, outcome, skipped)));
-        }
+        // Same model as the exchange's AUCTION_EVENTS: one INFO line, the event as one lazy field, written by the
+        // dsl-json encoder under payload.bid (BidEvent is @CompiledJson). The supplier runs only when the line is
+        // written: BID_EVENTS_LOG_LEVEL is OFF in the chart.
+        log.info("bid", kv("bid", () -> BidEvent.of(bidderKey, request, latencyMs, outcome, skipped)));
         return outcome;
     }
 

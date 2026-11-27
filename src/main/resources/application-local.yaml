@@ -7,20 +7,15 @@ spring:
   mongodb:
     uri: ${MONGO_URI:mongodb://localhost:27017/ssp-bidders} # this repo's docker-compose Mongo, no auth
 
-# Logs PUSHED over OTLP to the local SigNoz (exchange repo's docker-compose: observability/signoz, ingester
-# on :4318). Only here: on EKS the SigNoz agent tails stdout, so the cluster sets no log endpoint and Boot
-# creates no log exporter. The OTel Logback appender is wired in logback-spring.xml (local profile).
-# Traces (TRACING_ENABLED=true) and the unused metrics push go to the same local SigNoz.
+# Logs are not pushed: the local profile writes JSON lines to ~/.ssp-ming/logs/bidders.json (logback-spring.xml),
+# and the local SigNoz ingester (exchange repo, observability/signoz) tails that file, as the agent tails stdout on EKS.
+# Traces (TRACING_ENABLED=true) and the unused metrics push go to the local SigNoz (ingester on :4318).
 management:
   otlp:
     metrics:
       export:
         url: http://localhost:4318/v1/metrics
   opentelemetry:
-    logging:
-      export:
-        otlp:
-          endpoint: http://localhost:4318/v1/logs
     tracing:
       export:
         otlp:

@@ -23,7 +23,10 @@ import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.ming.bidders.MongoContainerConfig;
+import com.ming.bidders.engine.BidEngine;
+import com.ming.bidders.engine.BidEvent;
 import com.ming.bidders.engine.Sleeper;
+import com.ming.bidders.logging.LogField;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -131,7 +134,7 @@ class BidControllerIT {
 
     @Test
     void bidEventIsLoggedForEveryRequest() throws Exception {
-        var bidEvents = (Logger) LoggerFactory.getLogger("BID_EVENTS");
+        var bidEvents = (Logger) LoggerFactory.getLogger(BidEngine.class);
         var logged = new ListAppender<ILoggingEvent>();
         logged.start();
         bidEvents.addAppender(logged);
@@ -142,9 +145,15 @@ class BidControllerIT {
             bidEvents.detachAppender(logged);
         }
 
-        assertThat(logged.list).hasSize(1);
-        assertThat(logged.list.get(0).getFormattedMessage())
-                .startsWith("{\"requestId\":\"req-0001\",\"bidder\":\"alpha\"")
-                .contains("\"outcome\":\"BID\"");
+        assertThat(logged.list).singleElement().satisfies(line -> {
+            assertThat(line.getFormattedMessage()).isEqualTo("bid");
+            assertThat(line.getArgumentArray()).singleElement().isInstanceOfSatisfying(LogField.class, field -> {
+                assertThat(field.key()).isEqualTo("bid");
+                var event = (BidEvent) field.resolvedValue();
+                assertThat(event.requestId()).isEqualTo("req-0001");
+                assertThat(event.bidder()).isEqualTo("alpha");
+                assertThat(event.outcome()).isEqualTo("BID");
+            });
+        });
     }
 }

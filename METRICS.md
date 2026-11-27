@@ -81,8 +81,15 @@ The bidders service makes no outbound HTTP calls, so it has no `http_client_*` m
 
 ## Notes
 
-- **No percentiles.** No timer or summary exports `_bucket` series, so `histogram_quantile` does not work. Use
-  `_sum / _count` for the average and `_max` for the worst case.
+- **Percentiles: HTTP server only** (since 24/11/2026). `http_server_requests_seconds_bucket` exists, so
+  `histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket[1m])))` gives p99.
+  `HTTP_SERVER_HISTOGRAM_ENABLED=false` turns the buckets off. No other timer or summary exports `_bucket` series. For
+  those, use `_sum / _count` for the average and `_max` for the worst case.
+- **Bucket boundaries.** Micrometer's generated ladder plus exact `slo` boundaries at 25, 50, 100, 200, **250, 300,
+  350** and 500 ms (`management.metrics.distribution.slo`). Between ladder boundaries `histogram_quantile` assumes an
+  even spread, so a percentile is only as precise as its bucket. Check: a p99 above `_max` means the bucket is too wide,
+  not that requests were slow. The 250/300/350 ms boundaries are the auction deadlines, so the share of requests over a
+  deadline is exact: `1 - sum(rate(..._bucket{le="0.3"}[1m])) / sum(rate(..._bucket{le="+Inf"}[1m]))`.
 - **`_max` is recent, not all-time.** Micrometer decays it over about 2 minutes.
 - **No timeouts here.** The bidders service does not know when the exchange gave up on a call. Compare
   `bidders_latency_simulated_seconds` with the exchange's `exchange_bidder_requests_total{outcome="TIMEOUT"}`.

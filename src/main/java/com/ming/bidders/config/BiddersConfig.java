@@ -5,7 +5,6 @@ import java.util.random.RandomGenerator;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -14,13 +13,11 @@ import org.springframework.web.filter.AbstractRequestLoggingFilter;
 
 import com.ming.bidders.engine.Sleeper;
 
-import io.opentelemetry.api.OpenTelemetry;
-import io.opentelemetry.instrumentation.logback.appender.v1_0.OpenTelemetryAppender;
 import jakarta.servlet.http.HttpServletRequest;
 
 /**
- * The two seams the bid path needs from the outside world (randomness, real time), catalog scheduling, the
- * raw-request debug log, and (local profile) the OTLP log push.
+ * The two seams the bid path needs from the outside world (randomness, real time), catalog scheduling,
+ * and the raw-request debug log.
  */
 @Configuration
 @EnableScheduling
@@ -68,18 +65,6 @@ public class BiddersConfig {
         var registration = new FilterRegistrationBean<AbstractRequestLoggingFilter>(filter);
         registration.addUrlPatterns("/bid/*");
         return registration;
-    }
-
-    /**
-     * Hands Boot's OpenTelemetry SDK to the Logback OTel appender, so log records go over OTLP to the local SigNoz.
-     * Boot does not install the appender itself. Lines logged before this runs are buffered by the appender and sent
-     * once installed. Deliberately unconditional: install() only wires OTEL appenders that already exist, and
-     * logback-spring.xml declares one under the local profile only. That XML is the single switch; on EKS this is a
-     * no-op and the SigNoz agent tails stdout instead.
-     */
-    @Bean
-    InitializingBean otlpLogAppenderInstaller(OpenTelemetry openTelemetry) {
-        return () -> OpenTelemetryAppender.install(openTelemetry);
     }
 
     /** Real latency: Thread.sleep on the request's virtual thread. An interrupt ends the sleep early. */
